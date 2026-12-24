@@ -1,0 +1,13 @@
+-- What the contract of rattle_outline speaks of. Read this file to know what it promises.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.rattle_outline.types use Block
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- The first block starts at `low`, each of the others where the one before it ends, the last
+-- ends at `high`, and none is empty.
+abbrev pub Tiles : (low high : ℕ) → List Block → Type 0
+Tiles low high [] = low ≡ high
+Tiles low high (block ∷ rest) =
+    (block.start ≡ low) × (block.start < block.end) × Tiles block.end high rest

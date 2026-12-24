@@ -1,0 +1,16 @@
+-- One more block after a tiling is a tiling.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.rattle_outline.types use Block
+from Rattle.rattle_outline.specs use Tiles
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+
+pub tiles-one-more : (low high : ℕ) (blocks : List Block) (block : Block)
+    → block.start ≡ high
+    → block.start < block.end
+    → Tiles low high blocks
+    → Tiles low block.end (blocks ++ block ∷ [])
+tiles-one-more low high [] block starts some_text tiles = (omega only (starts, tiles), some_text, refl)
+tiles-one-more low high (first ∷ rest) block starts some_text (here, there, tiles) =
+    (here, there, tiles-one-more first.end high rest block starts some_text tiles)

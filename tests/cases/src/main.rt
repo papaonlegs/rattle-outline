@@ -1,0 +1,249 @@
+//! Self-checking tests for rattle_outline. Exits non-zero if anything fails.
+
+#![targets("x86_64-linux")]
+
+use std::string::String;
+use std::vec::Vec;
+
+use rattle_outline::{Block, Kind, fields, outline, path, title};
+
+#[derive(Drop)]
+struct Tally {
+    passed: u32,
+    failed: u32,
+}
+
+impl Tally {
+    #[unconfined]
+    fn check(&mut self, ok: bool, what: &str) {
+        println!("{} {}", if ok { "ok  " } else { "FAIL" }, what);
+        if ok {
+            self.passed = self.passed.saturating_add(1);
+        } else {
+            self.failed = self.failed.saturating_add(1);
+        }
+    }
+
+    /// The blocks of `text`, written out, are `want`.
+    #[unconfined]
+    fn gives(&mut self, what: &str, text: &str, want: &str) {
+        let all = outline(text);
+        let got = shown(&all);
+        let ok = got.as_str() == want && holds(text, &all);
+        if !ok {
+            println!("     got  {}\n     want {}", got, want);
+        }
+        self.check(ok, what);
+    }
+}
+
+/// A letter for each block, with its lines if it has several.
+fn shown(all: &Vec<Block>) -> String {
+    let mut out = String::new();
+    for block in all.iter() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        match block.kind {
+            Kind::Front => out.push('F'),
+            Kind::Heading(level) => out.push_str(format!("H{}", level).as_str()),
+            Kind::Item => out.push('I'),
+            Kind::Code => out.push('C'),
+            Kind::Rule => out.push('R'),
+            Kind::Text => out.push('T'),
+            Kind::Blank => out.push('-'),
+        }
+        if block.last_line > block.first_line {
+            out.push_str(format!(":{}", block.last_line.saturating_sub(block.first_line).saturating_add(1)).as_str());
+        }
+    }
+    out
+}
+
+/// The spans join to the text, the lines follow each other, each span holds as
+/// many lines as it says, and `under` is an earlier heading with a lower level.
+fn holds(text: &str, all: &Vec<Block>) -> bool {
+    let mut at: usize = 0;
+    let mut line: usize = 1;
+    let mut place: usize = 0;
+    for block in all.iter() {
+        let span = text.get(block.start..block.end).unwrap_or("");
+        if block.start != at || span.is_empty() || block.first_line != line {
+            return false;
+        }
+        if span.lines().count() != block.last_line.saturating_add(1).saturating_sub(block.first_line) {
+            return false;
+        }
+        // The nearest heading above, found by looking at all of them.
+        let mut want: Option<usize> = None;
+        let mut i: usize = 0;
+        for other in all.iter().take(place) {
+            match (other.kind, block.kind) {
+                (Kind::Heading(theirs), Kind::Heading(mine)) => {
+                    if theirs < mine {
+                        want = Some(i);
+                    }
+                }
+                (Kind::Heading(_), _) => want = Some(i),
+                _ => {}
+            }
+            i = i.saturating_add(1);
+        }
+        if block.under != want {
+            return false;
+        }
+        at = block.end;
+        line = block.last_line.saturating_add(1);
+        place = place.saturating_add(1);
+    }
+    at == text.len()
+}
+
+#[derive(Drop)]
+struct Dice {
+    now: u64,
+}
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        let mut x = self.now;
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        self.now = x;
+        if sides == 0 { 0 } else { x % sides }
+    }
+}
+
+const SCRAPS: [&str; 30] = [
+    "# A", "## B", "### C", "###### D", "#no", "- a", "* b", "1. c", "12) d", "  - e", "    f", "\tg", "text", "é text", "```", "~~~~",
+    "  ```", "```rust", "---", "***", "===", "- - -", "", "", "  ", "| a | b |", "> q", "...", "---", "`````",
+];
+
+fn scrap_text(dice: &mut Dice) -> String {
+    let mut out = String::new();
+    for _ in 0..dice.roll(16) {
+        match SCRAPS.get(dice.roll(30) as usize) {
+            Some(s) => out.push_str(*s),
+            None => {}
+        }
+        out.push_str(if dice.roll(12) == 0 { "\r\n" } else { "\n" });
+    }
+    if dice.roll(3) == 0 {
+        out.push_str("last");
+    }
+    out
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut t = Tally { passed: 0, failed: 0 };
+    println!("blocks");
+    t.gives("an empty text has none", "", "");
+    t.gives("one line, with no newline", "a", "T");
+    t.gives("a paragraph of three lines", "a\nb\nc\n", "T:3");
+    t.gives("two paragraphs", "a\n\n\nb", "T -:2 T");
+    t.gives("only blank lines", "\n  \n\t\n", "-:3");
+    t.gives("headings, with and without a blank after", "# A\ntext\n## B\n\ntext\n", "H1 T H2 - T");
+    t.gives("#no, ####### and # five blanks in are text", "#no\n\n####### x\n\n     # y\n", "T - T - T");
+    t.gives("a bare # is a heading", "#\n###### six\n", "H1 H6");
+    t.gives("underlined headings", "One\n===\nTwo\n---\nx\n", "H1:2 H2:2 T");
+    t.gives("two lines and --- are text and a rule", "a\nb\n---\n", "T:2 R");
+    t.gives("=== alone is text", "===\n\na\nb\n===\n", "T - T:3");
+    t.gives("rules", "a\n\n---\n***\n_ _ _\n- - -\n", "T - R R R R");
+    t.gives("--- under a quote or a table row is a rule", "> q\n---\n| a |\n---\n", "T R T R");
+    t.gives("and so it is under a lone ===", "a\n\n===\n---\n", "T - T R");
+    println!("\nlists");
+    t.gives("items", "- a\n- b\n* c\n+ d\n1. e\n22) f\n", "I I I I I I");
+    t.gives("nested items stay inside", "- a\n  - b\n    - c\n  text\n- d\n", "I:4 I");
+    t.gives("a tab in is nested", "- a\n\t- b\n\n\tc\n- d\n", "I:4 I");
+    t.gives("one blank in isn't nested", "- a\n - b\n # H\n- c\n\n d\n", "I I H1 I - T");
+    t.gives("text right below goes on with the item", "- a\nb\n\nc\n", "I:2 - T");
+    t.gives("an indented paragraph after a blank belongs to the item", "- a\n\n  b\n\n\n  c\n- d\n", "I:6 I");
+    t.gives("what isn't indented after a blank doesn't", "- a\n\nb\n- c\n\n- d\n\n", "I - T I - I -");
+    t.gives("a heading ends an item, indented one doesn't", "- a\n# H\n- b\n  # no\n", "I H1 I:2");
+    t.gives("-a, 1.a and 1234567890. aren't items", "-a\n\n1.a\n\n1234567890. a\n", "T - T - T");
+    t.gives("a bare dash is one", "-\n- a\n", "I I");
+    t.gives("a list that is indented as a whole", "  - a\n  - b\n    - c\n\n    d\n  - e\n- f\n", "I I:4 I I");
+    t.gives("a table right below an item isn't part of it", "- a\n| x |\n| y |\n", "I T:2");
+    println!("\ncode");
+    t.gives("a fence hides headings and items", "```sh\n# a\n- b\n\n```\nx\n", "C:5 T");
+    t.gives("tildes, and a longer fence around a shorter", "~~~\n```\n~~~\n````\n```\n````\n", "C:3 C:3");
+    t.gives("a fence without an end goes to the end", "a\n```\n# b\n\n", "T C:3");
+    t.gives("a fence in an item stays in it, blank lines too", "- a\n  ```\n  # b\n  - c\n\n  ```\n- d\n", "I:6 I");
+    t.gives("without an end it ends with the item", "- a\n  ```\n  x\n\n# H\n- b\n", "I:4 H1 I");
+    t.gives("an end with no indent still ends it", "- a\n  ```\n  x\n```\n# H\n", "I:4 H1");
+    t.gives("four blanks in, a fence is text", "    ```\n# H\n", "T H1");
+    t.gives("but not inside an item", "- a\n    ```\n    # x\n    ```\n- b\n", "I:4 I");
+    t.gives("nor does it end one that far in", "```\na\n    ```\n# x\n```\n", "C:5");
+    t.gives("a fence with no indent ends an item", "- a\n```\nb\n```\n", "I C:3");
+    t.gives("```one line``` is text", "```one line```\nx\n", "T:2");
+    println!("\nfront matter");
+    t.gives("front matter", "---\na: 1\n# no\n---\n# A\n", "F:4 H1");
+    t.gives("with ... at its end", "---\na: 1\n...\nx", "F:3 T");
+    t.gives("without an end it is a rule and text", "---\na: 1\n", "R T");
+    t.gives("with a blank second line it is a rule", "---\n\na\n\n- b\n\n---\n", "R - T - I - R");
+    t.gives("a byte order mark changes nothing", "\u{feff}---\na: 1\n---\n# A\n", "F:3 H1");
+    t.gives("nor before a heading", "\u{feff}# A\n- b\n", "H1 I");
+    t.gives("not on the first line, it isn't", "\n---\na: 1\n---\n", "- R H2:2");
+    let front = "---\nname: \"x: y\"\nempty:\n  deep: 1\ntag: 'a'\n- b: c\nraw: \"open\nhttp://x\n---\nother: 2\n";
+    let mut got = String::new();
+    for (key, value) in fields(front).iter() {
+        got.push_str(format!("[{}={}]", key, value).as_str());
+    }
+    t.check(got.as_str() == "[name=x: y][empty=][tag=a][raw=\"open]", "its fields, without nested ones and lists");
+    t.check(fields("a: 1\n").is_empty() && fields("---\na: 1\n").is_empty(), "no front matter, no fields");
+    println!("\nWindows line ends");
+    t.gives("the same blocks", "---\r\na: 1\r\n---\r\n# A\r\n\r\n- a\r\n  b\r\n```\r\nx\r\n```\r\nT\r\n===\r\n", "F:3 H1 - I:2 C:3 H1:2");
+    println!("\nheading paths");
+    let text = "x\n# A\n## B ##\n### C#\ny\n## D\nz\n#### E\nw\n# F #tag\nv\n";
+    let all = outline(text);
+    let mut got = String::new();
+    let mut place: usize = 0;
+    for block in all.iter() {
+        if block.kind == Kind::Text {
+            for &h in path(all.as_slice(), place).iter() {
+                match all.get(h) {
+                    Some(heading) => got.push_str(format!("/{}", title(text, heading)).as_str()),
+                    None => got.push_str("/?"),
+                }
+            }
+            got.push(' ');
+        }
+        place = place.saturating_add(1);
+    }
+    t.check(got.as_str() == " /A/B/C# /A/D /A/D/E /F #tag ", "each text's path, with the marks off");
+    if got.as_str() != " /A/B/C# /A/D /A/D/E /F #tag " {
+        println!("     got {}", got);
+    }
+    t.check(path(all.as_slice(), 999).is_empty(), "a place that isn't there has no path");
+    let deep = "# 1\n## 2\n### 3\n#### 4\n##### 5\n###### 6\nx\n";
+    let all = outline(deep);
+    t.check(path(all.as_slice(), 6) == vec![0, 1, 2, 3, 4, 5], "a path six headings deep");
+    let odd = "\u{feff}# A #\n\n#tag\n===\n";
+    let mut got = String::new();
+    for block in outline(odd).iter() {
+        if block.kind != Kind::Blank {
+            got.push_str(title(odd, block).as_str());
+            got.push('|');
+        }
+    }
+    t.check(got.as_str() == "A|#tag|", "an underlined title keeps its marks, and a byte order mark goes");
+    println!("\nmade-up texts");
+    let mut dice = Dice { now: 88172645463325252 };
+    let mut good: u32 = 0;
+    let mut many: usize = 0;
+    for _ in 0..30000 {
+        let text = scrap_text(&mut dice);
+        let all = outline(text.as_str());
+        many = many.saturating_add(all.len());
+        if holds(text.as_str(), &all) {
+            good = good.saturating_add(1);
+        } else {
+            println!("     {:?} gives {}", text, shown(&all));
+        }
+    }
+    t.check(good == 30000 && many > 100000, "blocks join, lines add up and headings are the nearest, for 30,000 texts");
+    println!("\n{}: {} of {} cases", if t.failed == 0 { "PASS" } else { "FAILED" }, t.passed, t.passed.saturating_add(t.failed));
+    if t.failed == 0 { 0 } else { 1 }
+}

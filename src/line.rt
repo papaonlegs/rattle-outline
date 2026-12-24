@@ -1,0 +1,247 @@
+//! What a single line looks like.
+
+/// What a line could be, seen alone.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Look {
+    Blank,
+    Heading(u8),
+    /// The mark of a fence, and how many of them.
+    Fence(u8, usize),
+    Item,
+    /// `***` or `___`, or a mix with spaces between.
+    Rule,
+    /// Only `=` (1) or, three or more, only `-` (2): a heading if one line of
+    /// text stands above it.
+    Underline(u8),
+    Text,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Seen {
+    /// Blanks in front. A tab counts as four.
+    pub(crate) indent: usize,
+    pub(crate) what: Look,
+    /// It starts like a row of a table or a quote, which `---` can't underline.
+    pub(crate) marked: bool,
+}
+
+#[total]
+fn is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+/// Where the line that holds byte `at` ends, its newline included.
+#[total]
+pub(crate) fn line_end(bytes: &[u8], at: usize) -> usize {
+    let rest = match bytes.get(at..) {
+        Some(rest) => rest,
+        None => return at,
+    };
+    let mut end = at;
+    for &b in rest.iter() {
+        end = end.saturating_add(1);
+        if b == 10 {
+            return end;
+        }
+    }
+    end
+}
+
+/// How many of `mark` stand at the front.
+#[total]
+fn run(bytes: &[u8], mark: u8) -> usize {
+    let mut n: usize = 0;
+    for &b in bytes.iter() {
+        if b != mark {
+            return n;
+        }
+        n = n.saturating_add(1);
+    }
+    n
+}
+
+#[total]
+fn is_blank(bytes: &[u8]) -> bool {
+    for &b in bytes.iter() {
+        if !is_space(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn after(bytes: &[u8], n: usize) -> &[u8] {
+    match bytes.get(n..) {
+        Some(rest) => rest,
+        None => &[],
+    }
+}
+
+/// Whether a line is empty or starts with a blank.
+#[total]
+fn spaced(bytes: &[u8]) -> bool {
+    match bytes.first() {
+        Some(&b) => is_space(b),
+        None => true,
+    }
+}
+
+/// How many of `mark` a line holds, or 0 if there is more in it than those and
+/// blanks.
+#[total]
+fn only(bytes: &[u8], mark: u8) -> usize {
+    let mut n: usize = 0;
+    for &b in bytes.iter() {
+        if b == mark {
+            n = n.saturating_add(1);
+        } else if !is_space(b) {
+            return 0;
+        }
+    }
+    n
+}
+
+#[total]
+fn is_item(bytes: &[u8]) -> bool {
+    let first = match bytes.first() {
+        Some(&b) => b,
+        None => return false,
+    };
+    if first == 45 || first == 42 || first == 43 {
+        return spaced(after(bytes, 1));
+    }
+    let mut digits: usize = 0;
+    for &b in bytes.iter() {
+        if b.is_ascii_digit() {
+            digits = digits.saturating_add(1);
+        } else {
+            return digits > 0 && digits < 10 && (b == 46 || b == 41) && spaced(after(bytes, digits.saturating_add(1)));
+        }
+    }
+    false
+}
+
+#[total]
+pub(crate) fn look(row: &[u8]) -> Seen {
+    let mut indent: usize = 0;
+    let mut skip: usize = 0;
+    for &b in row.iter() {
+        if b == 32 {
+            indent = indent.saturating_add(1);
+        } else if b == 9 {
+            indent = indent.saturating_add(4);
+        } else {
+            break;
+        }
+        skip = skip.saturating_add(1);
+    }
+    let rest = after(row, skip);
+    let first = match rest.first() {
+        Some(&b) => b,
+        None => 0,
+    };
+    Seen {
+        indent: indent,
+        what: if is_blank(rest) { Look::Blank } else if indent > 3 { deep(rest) } else { shallow(rest) },
+        marked: first == 124 || first == 62,
+    }
+}
+
+/// Four blanks in, only a fence means something, and only inside an item.
+#[total]
+fn deep(rest: &[u8]) -> Look {
+    match fence(rest) {
+        Some((mark, count)) => Look::Fence(mark, count),
+        None => Look::Text,
+    }
+}
+
+#[total]
+fn fence(rest: &[u8]) -> Option<(u8, usize)> {
+    let ticks = run(rest, 96);
+    if ticks >= 3 {
+        // One line like ```this``` is text.
+        for &b in after(rest, ticks).iter() {
+            if b == 96 {
+                return None;
+            }
+        }
+        return Some((96, ticks));
+    }
+    let tildes = run(rest, 126);
+    if tildes >= 3 { Some((126, tildes)) } else { None }
+}
+
+#[total]
+fn shallow(rest: &[u8]) -> Look {
+    let marks = run(rest, 35);
+    if marks > 0 && marks < 7 && spaced(after(rest, marks)) {
+        return Look::Heading(marks as u8);
+    }
+    match fence(rest) {
+        Some((mark, count)) => return Look::Fence(mark, count),
+        None => {}
+    }
+    let dashes = run(rest, 45);
+    if dashes >= 3 && is_blank(after(rest, dashes)) {
+        return Look::Underline(2);
+    }
+    let bars = run(rest, 61);
+    if bars > 0 && is_blank(after(rest, bars)) {
+        return Look::Underline(1);
+    }
+    if only(rest, 45) >= 3 || only(rest, 42) >= 3 || only(rest, 95) >= 3 {
+        return Look::Rule;
+    }
+    if is_item(rest) { Look::Item } else { Look::Text }
+}
+
+/// Whether a line closes a fence of `count` marks, however far it is indented.
+#[total]
+pub(crate) fn closes_fence(row: &[u8], mark: u8, count: usize) -> bool {
+    let mut skip: usize = 0;
+    for &b in row.iter() {
+        if b != 32 && b != 9 {
+            break;
+        }
+        skip = skip.saturating_add(1);
+    }
+    let rest = after(row, skip);
+    let n = run(rest, mark);
+    n >= count && is_blank(after(rest, n))
+}
+
+/// A line without the byte order mark that some editors put before a text.
+#[total]
+pub(crate) fn unmarked(row: &[u8]) -> &[u8] {
+    match row.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        Some(rest) => rest,
+        None => row,
+    }
+}
+
+/// Where front matter ends, or 0 if the text has none. A blank second line
+/// means that `---` was only a rule.
+#[total]
+pub(crate) fn front_end(bytes: &[u8]) -> usize {
+    let mut end: usize = 0;
+    let mut lines: usize = 0;
+    for row in bytes.split_inclusive(|b| *b == 10) {
+        end = end.saturating_add(row.len());
+        let bare = if lines == 0 { unmarked(row) } else { row };
+        let dashes = run(bare, 45) == 3 && is_blank(after(bare, 3));
+        if lines == 1 && is_blank(row) {
+            return 0;
+        }
+        if lines == 0 {
+            if !dashes {
+                return 0;
+            }
+        } else if dashes || (run(row, 46) == 3 && is_blank(after(row, 3))) {
+            return end;
+        }
+        lines = lines.saturating_add(1);
+    }
+    0
+}

@@ -1,0 +1,361 @@
+//! Markdown as a flat list of blocks: headings, paragraphs, list items, code,
+//! front matter and the blank lines between them, each with its bytes, its lines
+//! and the heading it stands under. For programs that store, search or cite
+//! notes piece by piece. It renders nothing and does no IO.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+mod line;
+
+use std::string::String;
+use std::vec::Vec;
+
+use line::{Look, closes_fence, line_end, look, unmarked};
+
+/// What a block is.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// `---` on the first line, up to the next `---` or `...`.
+    Front,
+    /// A heading and its level, 1 to 6.
+    Heading(u8),
+    /// A list item that isn't inside another, with all that is nested in it.
+    Item,
+    /// A fenced block, up to its closing fence or the end of the text.
+    Code,
+    /// A line of `---`, `***` or `___`.
+    Rule,
+    /// Everything else: paragraphs, quotes, tables, HTML, indented code.
+    Text,
+    /// Blank lines between two blocks.
+    Blank,
+}
+
+/// One block. Its text is bytes `start..end`, line endings included.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Block {
+    pub kind: Kind,
+    pub start: usize,
+    pub end: usize,
+    /// Counted from 1.
+    pub first_line: usize,
+    pub last_line: usize,
+    /// The heading this block stands under, as a place in the same list. For a
+    /// heading, the one above it with a lower level.
+    pub under: Option<usize>,
+}
+
+/// The blocks up to byte `high`. The ghost fields are what `outline` promises.
+#[derive(Drop)]
+struct Laid {
+    len: usize,
+    high: usize,
+    /// The number of the line that starts at `high`.
+    line: usize,
+    list: Vec<Block>,
+    /// The headings that a next block could stand under, with their levels.
+    above: Vec<(u8, usize)>,
+    ghost tiles: { specs.Tiles 0 high list },
+    ghost within: { high ≤ len },
+}
+
+impl Laid {
+    /// Ends a block at `end`, which is where line `next` starts. The block
+    /// starts where the last one ended; an empty one is left out.
+    #[total]
+    fn lay(&mut self, kind: Kind, end: usize, next: usize)
+        ensures { self.new.len ≡ self.old.len }
+        ensures reaches { self.old.high ≤ end → end ≤ self.old.len → self.new.high ≡ end }
+    {
+        if self.high >= end || end > self.len {
+            return;
+        }
+        let place = self.list.len();
+        match kind {
+            Kind::Heading(level) => self.above.retain(|h| h.0 < level),
+            _ => {}
+        }
+        let under = match self.above.last() {
+            Some(&(_, at)) => Some(at),
+            None => None,
+        };
+        match kind {
+            Kind::Heading(level) => self.above.push((level, place)),
+            _ => {}
+        }
+        self.list.push(Block {
+            kind: kind,
+            start: self.high,
+            end: end,
+            first_line: self.line,
+            last_line: next.saturating_sub(1),
+            under: under,
+        });
+        self.high = end;
+        self.line = next;
+    }
+}
+
+/// The blocks of a text, in order. Joined, they are the text.
+#[total]
+pub fn outline(text: &str) -> Vec<Block>
+    ensures { specs.Tiles 0 (length text.now) result }
+{
+    let bytes = text.as_bytes();
+    let mut laid = Laid { len: text.len(), high: 0, line: 1, list: Vec::new(), above: Vec::new() };
+    // The block being read, the fence that is open in it, and where blank lines
+    // after an item began.
+    let mut open: Option<Kind> = None;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut blank: Option<(usize, usize)> = None;
+    // How far the open item is indented, and whether the open text is one line
+    // that could be underlined.
+    let mut hang: usize = 0;
+    let mut one_line = false;
+    let front = line::front_end(bytes);
+    let mut at: usize = 0;
+    let mut number: usize = 1;
+    while at < text.len() {
+        let end = line_end(bytes, at);
+        if end <= at || end > text.len() {
+            break;
+        }
+        let next = number.saturating_add(1);
+        let row = match bytes.get(at..end) {
+            Some(row) => if at == 0 { unmarked(row) } else { row },
+            None => break,
+        };
+        let seen = look(row);
+        // A fence in an item ends where the item does.
+        if fence.is_some() && open == Some(Kind::Item) && seen.what != Look::Blank && seen.indent < hang.saturating_add(2) {
+            match fence {
+                Some((mark, count)) => {
+                    if !closes_fence(row, mark, count) {
+                        fence = None;
+                    }
+                }
+                None => {}
+            }
+        }
+        if end <= front {
+            open = Some(Kind::Front);
+            if end == front {
+                laid.lay(Kind::Front, end, next);
+                open = None;
+            }
+        } else if let Some((mark, count)) = fence {
+            if closes_fence(row, mark, count) && (seen.indent < 4 || open != Some(Kind::Code)) {
+                fence = None;
+                if open == Some(Kind::Code) {
+                    laid.lay(Kind::Code, end, next);
+                    open = None;
+                }
+            }
+        } else {
+            let in_item = open == Some(Kind::Item);
+            // Blank lines after an item are its own if an indented line follows.
+            let mut inside = in_item && seen.indent >= hang.saturating_add(2);
+            match blank {
+                Some((from, line)) => {
+                    if seen.what != Look::Blank {
+                        blank = None;
+                        if !inside {
+                            laid.lay(Kind::Item, from, line);
+                            laid.lay(Kind::Blank, at, number);
+                            open = None;
+                        }
+                    }
+                }
+                None => {
+                    // Text right below an item goes on with it; a table doesn't.
+                    inside = inside || (in_item && seen.what == Look::Text && !seen.marked);
+                }
+            }
+            let closed = match open {
+                Some(kind) => kind,
+                None => Kind::Blank,
+            };
+            let what = match seen.what {
+                // Four blanks in, a fence means something only inside an item.
+                Look::Fence(mark, count) => {
+                    if seen.indent > 3 && !inside { Look::Text } else { Look::Fence(mark, count) }
+                }
+                other => other,
+            };
+            match what {
+                Look::Blank => {
+                    if open == Some(Kind::Item) {
+                        if blank.is_none() {
+                            blank = Some((at, number));
+                        }
+                    } else if open != Some(Kind::Blank) {
+                        laid.lay(closed, at, number);
+                        open = Some(Kind::Blank);
+                    }
+                }
+                Look::Fence(mark, count) => {
+                    fence = Some((mark, count));
+                    if !inside {
+                        laid.lay(closed, at, number);
+                        open = Some(Kind::Code);
+                    }
+                }
+                Look::Underline(level) => {
+                    if open == Some(Kind::Text) && one_line {
+                        laid.lay(Kind::Heading(level), end, next);
+                        open = None;
+                    } else if level == 2 && !inside {
+                        laid.lay(closed, at, number);
+                        laid.lay(Kind::Rule, end, next);
+                        open = None;
+                    } else if !inside && open != Some(Kind::Text) {
+                        laid.lay(closed, at, number);
+                        open = Some(Kind::Text);
+                    }
+                    one_line = false;
+                }
+                Look::Rule => {
+                    if !inside {
+                        laid.lay(closed, at, number);
+                        laid.lay(Kind::Rule, end, next);
+                        open = None;
+                    }
+                }
+                Look::Heading(level) => {
+                    if !inside {
+                        laid.lay(closed, at, number);
+                        laid.lay(Kind::Heading(level), end, next);
+                        open = None;
+                    }
+                }
+                Look::Item => {
+                    if !inside {
+                        laid.lay(closed, at, number);
+                        open = Some(Kind::Item);
+                        hang = seen.indent;
+                    }
+                }
+                Look::Text => {
+                    if !inside && open != Some(Kind::Text) {
+                        laid.lay(closed, at, number);
+                        open = Some(Kind::Text);
+                        one_line = !seen.marked;
+                    } else {
+                        one_line = false;
+                    }
+                }
+            }
+        }
+        at = end;
+        number = next;
+    }
+    match blank {
+        Some((from, line)) => {
+            laid.lay(Kind::Item, from, line);
+            open = Some(Kind::Blank);
+        }
+        None => {}
+    }
+    laid.finish(open, number)
+}
+
+impl Laid {
+    /// Ends the last block at the end of the text.
+    #[total]
+    fn finish(self, open: Option<Kind>, next: usize) -> Vec<Block>
+        ensures { specs.Tiles 0 self.len result }
+    {
+        let mut all = self;
+        let end = all.len;
+        let kind = match open {
+            Some(kind) => kind,
+            None => Kind::Text,
+        };
+        all.lay(kind, end, next);
+        all.list
+    }
+}
+
+/// The headings a block stands under, outermost first, as places in `blocks`,
+/// which has to be the whole list that `outline` gave.
+#[total]
+pub fn path(blocks: &[Block], place: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut from = place;
+    // Every step goes up a level, and there are six.
+    for _ in 0..6 {
+        match blocks.get(from) {
+            Some(block) => match block.under {
+                Some(above) => {
+                    out.insert(0, above);
+                    from = above;
+                }
+                None => return out,
+            },
+            None => return out,
+        }
+    }
+    out
+}
+
+/// The words of a heading, without its marks: "Use" for `## Use ##`.
+#[total]
+pub fn title(text: &str, block: &Block) -> String {
+    let whole = match text.get(block.start..block.end) {
+        Some(t) => t,
+        None => return String::new(),
+    };
+    let first = match whole.lines().next() {
+        Some(l) => l.trim_start_matches('\u{feff}').trim(),
+        None => return String::new(),
+    };
+    // An underlined heading keeps whatever it starts with.
+    if block.last_line > block.first_line || !first.starts_with('#') {
+        return String::from(first);
+    }
+    let bare = first.trim_start_matches('#');
+    let end = bare.trim_end_matches('#');
+    // Closing marks count only after a space, so "C#" keeps its own.
+    if end.is_empty() || end.ends_with(' ') || end.ends_with('\t') {
+        String::from(end.trim())
+    } else {
+        String::from(bare.trim())
+    }
+}
+
+/// The `key: value` lines of front matter that aren't indented. Quotes around a
+/// value go, and anything else in it stays as written. It is not a YAML reader:
+/// list items and nested values are left out.
+#[total]
+pub fn fields(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let end = line::front_end(text.as_bytes());
+    let front = match text.get(..end) {
+        Some(t) => t,
+        None => return out,
+    };
+    for row in front.lines() {
+        if row.starts_with(' ') || row.starts_with('\t') || row.starts_with('#') || row.starts_with('-') {
+            continue;
+        }
+        match row.split_once(':') {
+            Some((key, value)) => {
+                if !value.is_empty() && !value.starts_with(' ') && !value.starts_with('\t') {
+                    continue;
+                }
+                let value = value.trim();
+                let bare = match value.strip_prefix('"') {
+                    Some(rest) => rest.strip_suffix('"'),
+                    None => match value.strip_prefix('\'') {
+                        Some(rest) => rest.strip_suffix('\''),
+                        None => None,
+                    },
+                };
+                out.push((String::from(key.trim()), String::from(bare.unwrap_or(value))));
+            }
+            None => {}
+        }
+    }
+    out
+}

@@ -1,0 +1,24 @@
+-- The goal that the default tactic leaves open.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Goals {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_outline.crate.needs as needs
+from Rattle.rattle_outline.crate.proofs.Tiling use tiles-one-more
+from Rattle.rattle_outline.specs use Tiles
+from Rattle.rattle_outline.types use Block
+from std.Path use refl, subst, sym
+
+pub impl-Laid-lay-invariant_of-self : needs.impl-Laid-lay-invariant_of-self-goal {𝓁}
+impl-Laid-lay-invariant_of-self known =
+    let old = known.args.self.old in
+    let block : Block = record {
+      kind = known.args.kind; start = old.high; end = known.args.end; first_line = old.line;
+      last_line = known.saturating_sub.result; under = known.match-last.under
+    } in
+    record {
+      tiles =
+        subst (λ list. Tiles 0 known.args.end list) (sym known.push-2.ensures.value)
+          (tiles-one-more 0 old.high old.list block refl known.if-high-end.is
+            known.ranges.self-invariant.tiles);
+      within = known.if-end-len.is
+    }
