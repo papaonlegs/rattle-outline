@@ -171,7 +171,8 @@ fn main() -> u8 {
     t.gives("tildes, and a longer fence around a shorter", "~~~\n```\n~~~\n````\n```\n````\n", "C:3 C:3");
     t.gives("a fence without an end goes to the end", "a\n```\n# b\n\n", "T C:3");
     t.gives("a fence in an item stays in it, blank lines too", "- a\n  ```\n  # b\n  - c\n\n  ```\n- d\n", "I:6 I");
-    t.gives("without an end it ends with the item", "- a\n  ```\n  x\n\n# H\n- b\n", "I:4 H1 I");
+    t.gives("without an end it ends with the item", "- a\n  ```\n  x\n\n# H\n- b\n", "I:3 - H1 I");
+    t.gives("and text after a blank line isn't the item's", "- a\n  ```\n  x\n\ntext\n", "I:3 - T");
     t.gives("an end with no indent still ends it", "- a\n  ```\n  x\n```\n# H\n", "I:4 H1");
     t.gives("four blanks in, a fence is text", "    ```\n# H\n", "T H1");
     t.gives("but not inside an item", "- a\n    ```\n    # x\n    ```\n- b\n", "I:4 I");

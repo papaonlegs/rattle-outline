@@ -54,7 +54,7 @@ front matter.
   contract of `outline`, stated in `specs/Lib.antt`. So nothing in a text is lost
   or given twice, whatever it holds.
 
-**Tested:** the kinds, the line numbers and the headings. `tests/cases` runs 52
+**Tested:** the kinds, the line numbers and the headings. `tests/cases` runs 53
 cases, one of them over 30,000 made-up texts in which every block's lines are
 counted again and its heading is looked for in a slower way. Seventeen planted bugs
 were tried. Three did not build, because the proof failed, and the tests caught the
@@ -72,6 +72,8 @@ It reads the Markdown that people write in notes, and is not a CommonMark parser
   `---` below are a paragraph and a rule.
 - Tables, quotes, HTML and indented code are `Text`, and a list or heading inside a
   quote isn't seen.
+- Inside HTML, a comment included, a line that starts with `#` still counts as a
+  heading.
 - A line that starts with a number and a dot is an item, also in the middle of a
   paragraph.
 - Only a newline ends a line, with or without a carriage return before it.
