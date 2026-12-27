@@ -152,6 +152,14 @@ pub fn outline(text: &str) -> Vec<Block>
                     open = None;
                 }
             }
+            // Blank lines at the end of an unfinished fence in an item aren't the item's.
+            if open == Some(Kind::Item) {
+                if seen.what != Look::Blank {
+                    blank = None;
+                } else if blank.is_none() {
+                    blank = Some((at, number));
+                }
+            }
         } else {
             let in_item = open == Some(Kind::Item);
             // Blank lines after an item are its own if an indented line follows.
